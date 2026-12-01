@@ -85,3 +85,23 @@ fun sameTillCode(line: String, scanned: String): Boolean {
     if (a == b) return true
     return a.length == 13 && b.length == 13 && a.startsWith("2") && b.startsWith("2") && a.take(7) == b.take(7)
 }
+
+/**
+ * The [owed] codes (one entry per piece scanned) that the AH basket [lines] (barcode, quantity) does not hold, each
+ * line standing for as many scans as its quantity.
+ */
+fun missingFromAh(owed: List<String>, lines: List<Pair<String, Int>>): List<String> {
+    val barcodes = lines.map { it.first }
+    val left = lines.map { it.second.coerceAtLeast(1) }.toIntArray()
+    return owed.filter { code ->
+        val index = barcodes.indices.firstOrNull { left[it] > 0 && sameTillCode(barcodes[it], code) } ?: return@filter true
+        left[index]--
+        false
+    }
+}
+
+/** [now] split into the codes also in [before] (as many times as they were there) and the rest. */
+fun splitRepeated(now: List<String>, before: List<String>): Pair<List<String>, List<String>> {
+    val pool = before.toMutableList()
+    return now.partition { pool.remove(it) }
+}

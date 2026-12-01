@@ -320,8 +320,14 @@ class SelfScanSession(private val context: Context, private val scope: Coroutine
         }
     }
 
-    fun refresh() = scope.launch {
-        runCatching { authed { it.basket() } }.onSuccess { envelope -> envelope.result?.basket?.let { basket -> _state.update { it.copy(basket = basket, connectionLost = false) } } }
+    fun refresh() = scope.launch { reload() }
+
+    /** Fetches the AH basket as the store server has it now; null when it could not be read. */
+    suspend fun reload(): SsBasket? {
+        if (!_state.value.active) return null
+        val basket = runCatching { authed { it.basket() } }.getOrNull()?.result?.basket ?: return null
+        _state.update { it.copy(basket = basket, connectionLost = false) }
+        return basket
     }
 
     /**

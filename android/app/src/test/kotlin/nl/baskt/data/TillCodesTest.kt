@@ -40,4 +40,18 @@ class TillCodesTest {
         assertFalse(sameTillCode("2326501804275", "2326500804275"))
         assertFalse(sameTillCode("8710400200857", "8710400200864"))
     }
+
+    @Test fun missingFromTheAhBasket() {
+        val lines = listOf("8718907471534" to 2, "2112345000000" to 1)
+        // Two packs held as one line of 2; the third one scanned is missing.
+        assertEquals(listOf("8718907471534"), missingFromAh(listOf("8718907471534", "08718907471534", "8718907471534"), lines))
+        // A weighed label matches its AH line on prefix and article, whatever price it carries.
+        assertEquals(emptyList<String>(), missingFromAh(listOf("2112345012346"), lines))
+        assertEquals(listOf("010871826539922817261205"), missingFromAh(listOf("010871826539922817261205"), lines))
+    }
+
+    @Test fun missingTwiceInARow() {
+        assertEquals(listOf("a", "b") to listOf("a", "c"), splitRepeated(listOf("a", "b", "a", "c"), listOf("b", "a")))
+        assertEquals(emptyList<String>() to listOf("a"), splitRepeated(listOf("a"), emptyList()))
+    }
 }

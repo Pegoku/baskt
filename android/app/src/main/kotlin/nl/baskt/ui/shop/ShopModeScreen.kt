@@ -61,6 +61,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -238,12 +239,26 @@ fun ShopModeScreen(viewModel: AppViewModel, store: String, onBack: () -> Unit) {
     )
     // What this trip already scanned, as codes AH can take: the code as read when the till relay kept it, else the
     // GTIN of an extra or of a scan that ticked a list item. Items ticked by hand carry no code and stay behind.
-    val tripCodes = tillCodes.filter { it.store == store && it.at >= tripStart }
     val tickedHere = items.filter { it.isBought && it.assignedStore == store && !earlier(it) }
-    val tickedIds = tickedHere.map { it.id }.toSet()
-    val transferCodes = tripCodes.map { it.raw } +
-        tripScans.filter { scan -> scan.store == store && scan.at >= tripStart && tripCodes.none { it.scanId == scan.id } }.map { it.barcode } +
-        tickedByBarcode.filter { (_, id) -> id in tickedIds && tripCodes.none { it.itemId == id } }.keys
+    fun scannedSince(since: Long): List<String> {
+        val tripCodes = tillCodes.filter { it.store == store && it.at >= since }
+        val tickedIds = tickedHere.filter { (it.boughtAt ?: 0) >= since }.map { it.id }.toSet()
+        return tripCodes.map { it.raw } +
+            tripScans.filter { scan -> scan.store == store && scan.at >= since && tripCodes.none { it.scanId == scan.id } }.map { it.barcode } +
+            tickedByBarcode.filter { (_, id) -> id in tickedIds && tripCodes.none { it.itemId == id } }.keys
+    }
+    val tripCodes = tillCodes.filter { it.store == store && it.at >= tripStart }
+    val transferCodes = scannedSince(tripStart)
+    // Every minute of self-scan, what baskt scanned since it started is checked against the AH basket.
+    val syncFrom by viewModel.selfScanSyncFrom.collectAsState()
+    val owedToAh by rememberUpdatedState(if (selfScanOn) scannedSince(maxOf(tripStart, syncFrom)) else emptyList())
+    LaunchedEffect(selfScanOn, selfScan.active) {
+        if (!selfScanOn || !selfScan.active) return@LaunchedEffect
+        while (true) {
+            kotlinx.coroutines.delay(60_000)
+            viewModel.syncSelfScan(owedToAh)
+        }
+    }
     val byHand = tickedHere.count { item -> item.id !in tickedByBarcode.values && tripCodes.none { it.itemId == item.id } }
     var offerTransfer by rememberSaveable { mutableStateOf(false) }
     if (offerTransfer) SelfScanTransferDialog(

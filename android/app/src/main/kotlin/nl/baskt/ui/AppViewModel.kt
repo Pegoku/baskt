@@ -1198,7 +1198,14 @@ class AppViewModel(val container: AppContainer) : ViewModel() {
     val tickedByBarcode: StateFlow<Map<String, String>> = basket.tickedByBarcode
     fun setSelfScan(enabled: Boolean) = viewModelScope.launch { container.settingsStore.saveSelfScan(enabled); if (!enabled) container.selfScan.stop() }
     fun setSelfScanWifi(name: String) = viewModelScope.launch { container.settingsStore.saveSelfScanWifi(name) }
+    /**
+     * Trip scans from this moment on are owed to the AH basket and checked against it every minute ([syncSelfScan]).
+     * Starting empty leaves the scans made before self-scan to the shopper; moving them in makes the whole trip owed.
+     */
+    private val _selfScanSyncFrom = MutableStateFlow(Long.MAX_VALUE)
+    val selfScanSyncFrom: StateFlow<Long> = _selfScanSyncFrom
     fun startSelfScan() = viewModelScope.launch {
+        if (!container.selfScan.state.value.active) { _selfScanSyncFrom.value = System.currentTimeMillis(); lastMissing = emptyList() }
         val current = container.awaitSettings()
         val card = current.loyaltyCards["AH"] ?: return@launch notify("Add your AH card in Settings first")
         container.selfScan.start(card, current.selfScanWifi)
@@ -1214,6 +1221,7 @@ class AppViewModel(val container: AppContainer) : ViewModel() {
      */
     fun startSelfScanWith(codes: List<String>) {
         startSelfScan()
+        _selfScanSyncFrom.value = 0L
         transferJob?.cancel()
         transferJob = viewModelScope.launch {
             val ready = container.selfScan.state.dropWhile { it.phase == nl.baskt.data.SelfScanPhase.OFF }.first { it.active || it.phase == nl.baskt.data.SelfScanPhase.OFF }
@@ -1251,6 +1259,39 @@ class AppViewModel(val container: AppContainer) : ViewModel() {
         }
         val state = container.selfScan.state.value
         state.issues.lastOrNull { it.barcode == code.trim() }?.let { notify("AH didn’t take that code: ${it.title}") } ?: state.notice?.message?.let { notify(it) }
+    }
+
+    /** Codes found missing from the AH basket on the last check, not yet sent again. */
+    private var lastMissing: List<String> = emptyList()
+
+    /**
+     * The minute check while self-scan runs: [owed] (what baskt scanned onto this trip since self-scan started) against
+     * the AH basket as the store server has it. The AH basket is what gets paid and what a spot check compares the bag
+     * with, so a scan missing there is sent again rather than dropped from baskt. It is only sent once it was missing
+     * on two checks in a row (an add still on its way is not mistaken for a lost one), and never when AH already
+     * refused the code (its issue row says why, and the shopper decides). Lines only AH has are left alone.
+     */
+    fun syncSelfScan(owed: List<String>) = viewModelScope.launch {
+        val session = container.selfScan
+        if (transferJob?.isActive == true) return@launch
+        fun busy() = session.state.value.let { !it.active || it.sending.isNotEmpty() || it.checkout != null }
+        if (busy()) return@launch
+        val ahBasket = session.reload() ?: return@launch
+        if (busy()) return@launch
+        val missing = nl.baskt.data.missingFromAh(owed, ahBasket.products.map { it.barcode to (it.quantity ?: 1) })
+            .filter { code -> session.state.value.issues.none { nl.baskt.data.sameTillCode(it.barcode, code) } }
+        val (confirmed, fresh) = nl.baskt.data.splitRepeated(missing, lastMissing)
+        lastMissing = fresh
+        if (confirmed.isEmpty()) return@launch
+        var added = 0
+        for (code in confirmed) {
+            if (!session.state.value.active) break
+            if (session.add(code)) added++
+        }
+        when {
+            added == confirmed.size -> notify("The AH basket was missing ${nl.baskt.ui.common.counted(added, "item")}; sent again")
+            else -> notify("The AH basket is missing ${nl.baskt.ui.common.counted(confirmed.size - added, "item")}; open it to see why")
+        }
     }
 
     /** Quantity edit on an AH line; at 0 the line leaves the AH basket and baskt takes back what that scan did. */
