@@ -46,7 +46,7 @@ internal fun expandUpce(code: String): String? {
 
 /**
  * Turn any supported scan into the retail code products are looked up by.
- * Fresh and weighed goods (Albert Heijn meat, fish, cheese) print GS1-128 or GS1 DataMatrix labels that
+ * Fresh and weighed goods (Albert Heijn meat, fish, cheese) print GS1-128, GS1 DataBar or GS1 DataMatrix labels that
  * carry the GTIN under application identifier 01 next to dates and batch numbers; only that GTIN matters here.
  */
 internal fun retailCode(format: Int, raw: String?): String? {
@@ -54,7 +54,10 @@ internal fun retailCode(format: Int, raw: String?): String? {
     val code = when (format) {
         com.google.mlkit.vision.barcode.common.Barcode.FORMAT_UPC_E -> expandUpce(raw)
         com.google.mlkit.vision.barcode.common.Barcode.FORMAT_CODE_128,
-        com.google.mlkit.vision.barcode.common.Barcode.FORMAT_DATA_MATRIX -> gs1Gtin(raw)
+        com.google.mlkit.vision.barcode.common.Barcode.FORMAT_DATA_MATRIX,
+        FORMAT_GS1_DATABAR -> gs1Gtin(raw)
+        // A GS1 Digital Link QR names the product in its /01/ path.
+        com.google.mlkit.vision.barcode.common.Barcode.FORMAT_QR_CODE -> raw.takeIf { "/01/" in it }?.let { nl.baskt.data.productGtin(it) }
         else -> raw
     } ?: return null
     return if (code.length == 12) "0$code" else code

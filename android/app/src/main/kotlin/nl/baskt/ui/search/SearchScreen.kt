@@ -50,7 +50,6 @@ import nl.baskt.ui.common.Spacing
 import nl.baskt.ui.common.StoreBadge
 import nl.baskt.ui.common.Tag
 import nl.baskt.ui.common.counted
-import nl.baskt.ui.common.rememberBarcodeScanner
 import nl.baskt.ui.common.storeName
 
 /** Results listed per store before "Show more", and how many each tap on it adds. */
@@ -90,7 +89,7 @@ fun SearchScreen(viewModel: AppViewModel, onBack: () -> Unit, onOpenItem: (Strin
     }
     fun search() { if (query.isNotBlank()) viewModel.searchProducts(query.trim()) }
 
-    val startScan = rememberBarcodeScanner(onFailure = { viewModel.notify(it) }) { viewModel.lookupBarcode(it) }
+    val startScan = rememberProductScanner { raw, _ -> viewModel.lookupBarcode(raw) }
     val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
 
     Scaffold(

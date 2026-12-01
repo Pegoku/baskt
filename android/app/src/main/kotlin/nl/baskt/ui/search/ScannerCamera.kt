@@ -57,9 +57,15 @@ import kotlinx.coroutines.launch
 
 private data class CaptureFeedback(val image: ImageBitmap?, val bounds: RectF)
 
+/** A confirmed scan: the [gtin] products are looked up by, and the code as read ([raw], a [Barcode] FORMAT_ or [FORMAT_GS1_DATABAR]). */
+data class ScannedCode(val gtin: String, val raw: String, val format: Int)
+
+/** One code seen in a frame, from ML Kit or ZXing, with its box in the upright image. */
+private class FrameCode(val format: Int, val raw: String, val box: RectF)
+
 @androidx.annotation.OptIn(androidx.camera.core.ExperimentalGetImage::class)
 @Composable
-internal fun ScannerCamera(paused: Boolean, cameraFraction: Float, onScan: (String) -> Boolean) {
+internal fun ScannerCamera(paused: Boolean, cameraFraction: Float, onScan: (ScannedCode) -> Boolean) {
     val context = LocalContext.current
     val lifecycle = LocalLifecycleOwner.current
     val previewView = remember { PreviewView(context).apply { implementationMode = PreviewView.ImplementationMode.COMPATIBLE } }
@@ -98,11 +104,13 @@ internal fun ScannerCamera(paused: Boolean, cameraFraction: Float, onScan: (Stri
         val executor = Executors.newSingleThreadExecutor()
         val scanner = BarcodeScanning.getClient(BarcodeScannerOptions.Builder().setBarcodeFormats(
             Barcode.FORMAT_EAN_13, Barcode.FORMAT_EAN_8, Barcode.FORMAT_UPC_A, Barcode.FORMAT_UPC_E,
-            Barcode.FORMAT_CODE_128, Barcode.FORMAT_DATA_MATRIX,
+            Barcode.FORMAT_CODE_128, Barcode.FORMAT_DATA_MATRIX, Barcode.FORMAT_QR_CODE,
         ).build())
+        val dataBar = DataBarReader()
         val preview = Preview.Builder().build().also { it.surfaceProvider = previewView.surfaceProvider }
+        // Full HD: a DataBar on a meat label packs its bars tight enough that 720p loses them.
         val analysis = ImageAnalysis.Builder().setResolutionSelector(ResolutionSelector.Builder()
-            .setResolutionStrategy(ResolutionStrategy(android.util.Size(1280, 720), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)).build()).setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
+            .setResolutionStrategy(ResolutionStrategy(android.util.Size(1920, 1080), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER)).build()).setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST).build()
         var provider: ProcessCameraProvider? = null
         error = null
         if (!paused) {
@@ -116,19 +124,30 @@ internal fun ScannerCamera(paused: Boolean, cameraFraction: Float, onScan: (Stri
                             if (media == null) { proxy.close(); return@setAnalyzer }
                             val bufferToSensor = Matrix()
                             val hasSensorTransform = proxy.imageInfo.sensorToBufferTransformMatrix.invert(bufferToSensor)
-                            scanner.process(InputImage.fromMediaImage(media, proxy.imageInfo.rotationDegrees))
-                                .addOnSuccessListener { codes ->
+                            val rotation = proxy.imageInfo.rotationDegrees
+                            // ML Kit cannot read GS1 DataBar at all, so zxing-cpp looks at the same frame first.
+                            val dataBarRead = runCatching { dataBar.read(proxy) }.getOrNull()
+                            scanner.process(InputImage.fromMediaImage(media, rotation))
+                                .addOnSuccessListener { mlCodes ->
+                                    val codes = mlCodes.mapNotNull { code ->
+                                        val raw = code.rawValue ?: return@mapNotNull null
+                                        FrameCode(code.format, raw, RectF(code.boundingBox ?: return@mapNotNull null))
+                                    } + listOfNotNull(dataBarRead?.let { read ->
+                                        val xs = read.points.filterIndexed { i, _ -> i % 2 == 0 }
+                                        val ys = read.points.filterIndexed { i, _ -> i % 2 == 1 }
+                                        FrameCode(FORMAT_GS1_DATABAR, read.raw, RectF(xs.min(), ys.min(), xs.max(), ys.max()))
+                                    })
                                     if (!disposed && error == null && capture == null) {
                                         val sensorToView = previewView.sensorToViewTransform
                                         val bufferToView = if (hasSensorTransform && sensorToView != null) Matrix().apply {
                                             setConcat(sensorToView, bufferToSensor)
                                         } else null
-                                        fun previewBounds(barcode: Barcode): RectF? {
-                                            val box = barcode.boundingBox ?: return null
+                                        fun previewBounds(code: FrameCode): RectF? {
+                                            val box = code.box
                                             val matrix = bufferToView ?: return null
-                                            val points = floatArrayOf(box.left.toFloat(), box.top.toFloat(), box.right.toFloat(), box.bottom.toFloat())
+                                            val points = floatArrayOf(box.left, box.top, box.right, box.bottom)
                                             for (i in points.indices step 2) {
-                                                val (x, y) = barcodePointInBuffer(points[i], points[i + 1], proxy.width, proxy.height, proxy.imageInfo.rotationDegrees)
+                                                val (x, y) = barcodePointInBuffer(points[i], points[i + 1], proxy.width, proxy.height, rotation)
                                                 points[i] = x
                                                 points[i + 1] = y
                                             }
@@ -144,9 +163,10 @@ internal fun ScannerCamera(paused: Boolean, cameraFraction: Float, onScan: (Stri
                                             previewBounds(code)?.takeIf { target.contains(it) }?.let { code to it }
                                         }
                                         // Ambiguous frames (two products in the target) must never choose arbitrarily.
-                                        val code = inside.singleOrNull()?.first?.let { retailCode(it.format, it.rawValue) }
+                                        val seen = inside.singleOrNull()?.first
+                                        val code = seen?.let { retailCode(it.format, it.raw) }
                                         gate.observe(code, SystemClock.elapsedRealtime())?.let { confirmed ->
-                                            if (currentScan(confirmed)) {
+                                            if (seen != null && currentScan(ScannedCode(confirmed, seen.raw, seen.format))) {
                                                 val bounds = RectF(inside.single().second)
                                                 // Freeze the exact analyzed buffer with the same transform as its bounds.
                                                 val snapshot = Bitmap.createBitmap(previewView.width, previewView.height, Bitmap.Config.ARGB_8888)

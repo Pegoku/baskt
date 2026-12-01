@@ -13,7 +13,9 @@ import nl.baskt.BasktApp
 
 /**
  * The formats a product code comes in: the usual EAN/UPC, plus the GS1 DataMatrix and QR (and GS1-128) printed
- * on labels of meat and cheese weighed in the store. Loyalty cards use [Barcode.FORMAT_ALL_FORMATS] instead.
+ * on labels of meat and cheese weighed in the store. Products are scanned with baskt's own camera
+ * ([nl.baskt.ui.search.rememberProductScanner]), which also reads GS1 DataBar; Google's scanner is left for loyalty
+ * cards, which use [Barcode.FORMAT_ALL_FORMATS].
  */
 val ProductBarcodeFormats = intArrayOf(
     Barcode.FORMAT_EAN_13, Barcode.FORMAT_EAN_8, Barcode.FORMAT_UPC_A, Barcode.FORMAT_UPC_E,
@@ -52,13 +54,4 @@ fun rememberBarcodeScanner(formats: IntArray = ProductBarcodeFormats, onFailure:
     val latest by rememberUpdatedState(onCode)
     val latestFailure by rememberUpdatedState(onFailure)
     return { startBarcodeScan(context, formats, latestFailure?.let { { message: String -> latestFailure?.invoke(message) ?: Unit } }) { latest(it) } }
-}
-
-/** [rememberBarcodeScanner] with the printed format of the code. */
-@Composable
-fun rememberBarcodeScannerWithFormat(formats: IntArray = ProductBarcodeFormats, onFailure: ((String) -> Unit)? = null, onCode: (String, Int) -> Unit): () -> Unit {
-    val context = LocalContext.current
-    val latest by rememberUpdatedState(onCode)
-    val latestFailure by rememberUpdatedState(onFailure)
-    return { startBarcodeScanWithFormat(context, formats, latestFailure?.let { { message: String -> latestFailure?.invoke(message) ?: Unit } }) { raw, format -> latest(raw, format) } }
 }

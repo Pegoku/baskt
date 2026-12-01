@@ -104,7 +104,8 @@ fun ScannerScreen(viewModel: AppViewModel, onClose: () -> Unit) {
         )
         Surface(color = colors.surfaceContainer, modifier = Modifier.fillMaxSize()) {
             Box(Modifier.fillMaxSize()) {
-                if (granted) ScannerCamera(paused || reviewing, cameraFraction) { code ->
+                if (granted) ScannerCamera(paused || reviewing, cameraFraction) { scan ->
+                    val code = scan.gtin
                     val now = android.os.SystemClock.elapsedRealtime()
                     val accepted = viewModel.onBarcodeSeen(code)
                     if (accepted) {

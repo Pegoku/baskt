@@ -59,5 +59,7 @@
                 <data android:mimeType="image/*" />
             </intent-filter>
         </activity>
+        <!-- baskt's own product scanner (reads GS1 DataBar, which Google's code scanner cannot). -->
+        <activity android:name=".ui.search.ProductScanActivity" android:exported="false" />
     </application>
 </manifest>

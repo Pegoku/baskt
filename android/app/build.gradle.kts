@@ -98,5 +98,7 @@ dependencies {
     implementation(libs.glance.appwidget)
     implementation(libs.glance.material3)
     implementation(libs.zxing.core)
+    // Reads GS1 DataBar (meat labels), which ML Kit cannot.
+    implementation(libs.zxing.cpp)
     debugImplementation(libs.compose.ui.tooling)
 }

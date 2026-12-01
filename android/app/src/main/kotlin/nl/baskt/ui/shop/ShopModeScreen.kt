@@ -208,7 +208,7 @@ fun ShopModeScreen(viewModel: AppViewModel, store: String, onBack: () -> Unit) {
     val tickedByBarcode by viewModel.tickedByBarcode.collectAsState()
     var showSelfScanBasket by rememberSaveable { mutableStateOf(false) }
     var confirmStopSelfScan by rememberSaveable { mutableStateOf(false) }
-    val openScanner = nl.baskt.ui.common.rememberBarcodeScannerWithFormat { raw, format ->
+    val openScanner = nl.baskt.ui.search.rememberProductScanner { raw, format ->
         if (selfScanOn && selfScan.active) viewModel.selfScanItem(store, raw, format.takeIf { relay })
         else viewModel.scanItem(store, raw, format.takeIf { relay })
     }

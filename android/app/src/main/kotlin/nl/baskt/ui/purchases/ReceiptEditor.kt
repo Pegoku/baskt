@@ -450,7 +450,7 @@ private fun BarcodePane(onClose: () -> Unit, onCode: (String) -> Unit) {
     BasktTheme(darkTheme = true) {
         Surface(color = MaterialTheme.colorScheme.surface, modifier = Modifier.fillMaxSize()) {
             Box(Modifier.fillMaxSize()) {
-                if (granted) ScannerCamera(paused = false, cameraFraction = 1f) { code -> onCode(code); true }
+                if (granted) ScannerCamera(paused = false, cameraFraction = 1f) { scan -> onCode(scan.gtin); true }
                 else Column(Modifier.align(Alignment.Center).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text("Allow the camera to scan a barcode", style = MaterialTheme.typography.bodyLarge)
                     FilledTonalButton(onClick = { permission.launch(Manifest.permission.CAMERA) }) { Text("Allow camera") }
