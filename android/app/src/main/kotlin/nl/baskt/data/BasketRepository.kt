@@ -594,9 +594,18 @@ class BasketRepository(
     /** Last item created online; the UI uses it to explain "already in stock" once. */
     val lastAdded = MutableStateFlow<BasketItem?>(null)
 
-    suspend fun add(text: String, quantity: Int, parentId: String? = null) {
+    suspend fun add(text: String, quantity: Int, parentId: String? = null, tripStore: String? = null) {
         val local = localItem(text, quantity, parentId)
-        queued(PendingOp(type = "add", text = text, quantity = quantity, parentId = parentId, basketId = _currentBasketId.value, itemId = local.id), optimistic = { _items.update { it + local } })
+        queueAddition(local, PendingOp(type = "add", text = text, quantity = quantity, parentId = parentId, basketId = local.basketId, itemId = local.id), tripStore)
+    }
+
+    private suspend fun queueAddition(local: BasketItem, op: PendingOp, tripStore: String?) {
+        // Starting a plan with just the new item would hide the rest of an unplanned list.
+        val assignment = tripStore?.takeIf { _items.value.hasStoreAssignments() }
+        queued(op) {
+            if (assignment != null) enqueue(PendingOp(type = "assign", itemId = local.id, store = assignment))
+            _items.update { it + local.copy(assignedStore = assignment) }
+        }
     }
 
     suspend fun addGroup(text: String, items: List<String>? = null, recipe: RecipeInfo? = null) {
@@ -1014,9 +1023,9 @@ class BasketRepository(
         } else add(item.text, 1)
     }
 
-    suspend fun addFromProduct(product: Product, parentId: String? = null, quantity: Int = 1) {
+    suspend fun addFromProduct(product: Product, parentId: String? = null, quantity: Int = 1, tripStore: String? = null) {
         val local = localItem(product.title, quantity, parentId).copy(matches = listOf(StoreMatch(product.store, "CHOSEN", chosenBy = "USER", chosen = product)))
-        queued(PendingOp(type = "productAdd", itemId = local.id, productId = product.id, quantity = quantity, basketId = _currentBasketId.value, parentId = parentId), { _items.update { it + local } })
+        queueAddition(local, PendingOp(type = "productAdd", itemId = local.id, productId = product.id, quantity = quantity, basketId = local.basketId, parentId = parentId), tripStore)
     }
 
     suspend fun setEnabledStores(codes: List<String>) = queued(PendingOp(type = "stores", items = codes), {
@@ -1082,3 +1091,5 @@ class BasketRepository(
         _error.value = null
     }
 }
+
+internal fun List<BasketItem>.hasStoreAssignments() = any { !it.isGroup && !it.isBought && it.assignedStore != null }

@@ -11,6 +11,30 @@ class OfflineTest {
     private fun store() = OfflineStore(Files.createTempDirectory("baskt-offline-test").toFile())
     private fun api(port: Int = 1) = BasktApi(settingsProvider = { AppSettings("http://127.0.0.1:$port", "test") })
 
+    @Test fun `trip additions follow an existing store plan without starting one`() = runBlocking {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val disk = store()
+            val repo = BasketRepository(api(), scope, disk).also { it.online.value = false }
+            repo.add("Milk", 1)
+            repo.add("Bread", 2, tripStore = "AH")
+            assertFalse(repo.items.value.hasStoreAssignments())
+            repo.assignItem(repo.items.value.first(), "JUMBO")
+            repo.add("Fruit offer", 1, tripStore = "AH")
+            val product = Product("p", "AH", "123", "Apples", quantityText = "1 kg", priceCents = 250)
+            repo.addFromProduct(product, tripStore = "AH")
+            val restored = BasketRepository(api(), scope, disk)
+            restored.restoreBasket("default")
+            val additions = restored.items.value.takeLast(2)
+            assertEquals(listOf("AH", "AH"), additions.map { it.assignedStore })
+            assertTrue(additions.all { it.isOpen && !it.isBought })
+            assertEquals(product, additions.last().match("AH")?.chosen)
+            val ops = restored.pending.value.takeLast(4)
+            assertEquals(listOf("add", "assign", "productAdd", "assign"), ops.map { it.type })
+            assertEquals(additions.map { it.id }, ops.filter { it.type == "assign" }.map { it.itemId })
+        } finally { scope.cancel() }
+    }
+
     @Test fun `offline edits persist across restart without attempting network`() = runBlocking {
         val disk = store()
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
