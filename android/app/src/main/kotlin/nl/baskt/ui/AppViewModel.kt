@@ -1022,21 +1022,20 @@ class AppViewModel(val container: AppContainer) : ViewModel() {
         }) }
     }
 
-    private val _allDeals = MutableStateFlow<AllDealsResponse?>(null)
-    val allDeals: StateFlow<AllDealsResponse?> = _allDeals
-    private val _loadingAllDeals = MutableStateFlow(false)
-    val loadingAllDeals: StateFlow<Boolean> = _loadingAllDeals
+    suspend fun loadAllDeals(query: String, store: String?): AllDealsResponse? =
+        cachedLoad<AllDealsResponse?>("deals-$query-$store", null) { container.api.allDeals(query, store) }
 
-    fun loadAllDeals(query: String, store: String?) = viewModelScope.launch {
-        _loadingAllDeals.value = true
-        _allDeals.value = cachedLoad<AllDealsResponse?>("deals-$query-$store", null) { container.api.allDeals(query, store) }
-        _loadingAllDeals.value = false
+    fun addTripItem(store: String, text: String, quantity: Int) = viewModelScope.launch {
+        addedWithUndo(text) { basket.add(text, quantity, tripStore = store) }
     }
 
     /** Adds a store-wide deal to the basket: known products are pinned, promotion groups become an idea. */
-    fun addDeal(card: DealCard) = viewModelScope.launch {
+    fun addDeal(card: DealCard, tripStore: String? = null) = viewModelScope.launch {
         val product = card.product ?: card.productId?.let { id -> runCatching { container.api.searchProducts(card.title, card.store) }.getOrNull()?.results?.firstOrNull()?.products?.firstOrNull { it.id == id } }
-        addedWithUndo(card.title) { if (product != null) basket.addFromProduct(product) else basket.add(card.title, 1) }
+        addedWithUndo(card.title) {
+            if (product != null) basket.addFromProduct(product, tripStore = tripStore)
+            else basket.add(card.title, 1, tripStore = tripStore)
+        }
     }
 
     /** Adds a product to the basket and says so, with Undo (deal and Bonus Box product rows). */

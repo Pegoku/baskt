@@ -73,12 +73,14 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
+import nl.baskt.data.AllDealsResponse
 import nl.baskt.data.Deal
 import nl.baskt.data.DealCard
 import nl.baskt.data.PersonalOffer
 import nl.baskt.data.Product
 import nl.baskt.data.StoreInfo
 import nl.baskt.data.dealPricing
+import nl.baskt.data.hasStoreAssignments
 import nl.baskt.data.euros
 import nl.baskt.data.unitPriceLabel
 import nl.baskt.ui.AppViewModel
@@ -311,6 +313,8 @@ private fun PriceChangesTab(viewModel: AppViewModel, stores: List<StoreInfo>) {
 /** Which store-wide deals the All tab shows: everything, only this bonus week's, or the seasonal ones. */
 private enum class DealPeriodFilter(val label: String, val period: String?) { All("Any time", null), Week("This week", "week"), Season("Seasonal", "season") }
 
+private val BUNDLE_KINDS = setOf("volume", "free", "half", "multibuy")
+
 /** Deal kinds the user can hide, in the order the sheet lists them; "online" is matched on the online-only flag. */
 private val DEAL_KINDS = listOf(
     "volume" to "Multi-packs, e.g. a 6-pack for less",
@@ -356,29 +360,39 @@ private fun DealTypesButton(hiddenCount: Int, onClick: () -> Unit) {
 
 /** Every deal at the stores, with keyword search and period, store and type filters that scroll away with the list. */
 @Composable
-private fun AllDealsTab(viewModel: AppViewModel, stores: List<StoreInfo>) {
-    val data by viewModel.allDeals.collectAsState()
-    val loading by viewModel.loadingAllDeals.collectAsState()
+internal fun AllDealsTab(viewModel: AppViewModel, stores: List<StoreInfo>, tripStore: String? = null) {
     val basketItems by viewModel.basket.items.collectAsState()
     var query by rememberSaveable { mutableStateOf("") }
     // What the list on screen was searched with; the field can already hold something newer.
     var submitted by rememberSaveable { mutableStateOf("") }
-    var store by rememberSaveable { mutableStateOf<String?>(null) }
+    var store by rememberSaveable(tripStore) { mutableStateOf(tripStore) }
     var period by rememberSaveable { mutableStateOf(DealPeriodFilter.All) }
     var showKinds by rememberSaveable { mutableStateOf(false) }
-    var tried by remember { mutableStateOf(false) }
+    var bundlesOnly by rememberSaveable { mutableStateOf(false) }
+    var data by remember(store, submitted) { mutableStateOf<AllDealsResponse?>(null) }
+    var loading by remember(store, submitted) { mutableStateOf(true) }
+    var refresh by remember { mutableIntStateOf(0) }
     val hidden = viewModel.settings.collectAsState().value?.hiddenDealKinds ?: emptySet()
     val enabled = stores.filter { it.enabled }
-    fun search() { submitted = query.trim(); viewModel.loadAllDeals(submitted, store) }
-    LaunchedEffect(store) { viewModel.loadAllDeals(submitted, store).join(); tried = true }
+    fun search() { submitted = query.trim(); refresh++ }
+    // A changed query cancels the previous request. Each trip owns its results.
+    LaunchedEffect(store, submitted, refresh) {
+        loading = true
+        data = viewModel.loadAllDeals(submitted, store)
+        loading = false
+    }
 
     val loaded = data?.results?.flatMap { result -> result.deals } ?: emptyList()
-    val all = loaded.filterNot { it.hiddenBy(hidden) }
+    val visible = loaded.filterNot { it.hiddenBy(hidden) }
+    val all = if (bundlesOnly) visible.filter { card ->
+        card.packCount > 1 || card.kind in BUNDLE_KINDS || card.variants.any { !it.hiddenBy(hidden) }
+    } else visible
     // The store's own highlights of the week first; the sort is stable so relevance order stays within each part.
     val cards = all.filter { period.period == null || it.period == period.period }.sortedByDescending { it.featured }
     val failedStores = data?.results?.filter { it.error != null }?.map { storeName(it.store, stores) } ?: emptyList()
     // What is already in the basket, so its button reads "Added".
-    val open = basketItems.filter { !it.isGroup && it.isOpen }
+    val planned = tripStore != null && basketItems.hasStoreAssignments()
+    val open = basketItems.filter { !it.isGroup && it.isOpen && (!planned || it.assignedStore == tripStore) }
     val basketProducts = open.flatMap { item -> item.matches.mapNotNull { it.chosen?.id } }.toSet()
     val basketTexts = open.map { it.text.lowercase() }.toSet()
     fun isAdded(card: DealCard) = (card.product?.id ?: card.productId)?.let { it in basketProducts } == true || card.title.lowercase() in basketTexts
@@ -393,7 +407,7 @@ private fun AllDealsTab(viewModel: AppViewModel, stores: List<StoreInfo>) {
         }
     }
 
-    PullToRefreshBox(isRefreshing = loading && data != null, onRefresh = { viewModel.loadAllDeals(submitted, store) }, modifier = Modifier.fillMaxSize()) {
+    PullToRefreshBox(isRefreshing = loading && data != null, onRefresh = { refresh++ }, modifier = Modifier.fillMaxSize()) {
         LazyColumn(modifier = Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(Spacing.ListGap)) {
             item("search") {
                 SearchField(
@@ -407,6 +421,7 @@ private fun AllDealsTab(viewModel: AppViewModel, stores: List<StoreInfo>) {
             item("period") {
                 Row(modifier = Modifier.fillMaxWidth().padding(end = Spacing.Screen), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()).padding(start = Spacing.Screen), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (tripStore != null) FilterChip(selected = bundlesOnly, onClick = { bundlesOnly = !bundlesOnly }, label = { Text("Bundles only") })
                         for (option in DealPeriodFilter.entries) {
                             val count = if (option.period == null) all.size else all.count { it.period == option.period }
                             FilterChip(selected = period == option, onClick = { period = option }, label = { Text(if (data != null) "${option.label} · $count" else option.label) })
@@ -415,22 +430,22 @@ private fun AllDealsTab(viewModel: AppViewModel, stores: List<StoreInfo>) {
                     DealTypesButton(hidden.size) { showKinds = true }
                 }
             }
-            item("stores") {
+            if (tripStore == null) item("stores") {
                 Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = Spacing.Screen), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(selected = store == null, onClick = { store = null }, label = { Text("Any store") })
                     for (info in enabled) FilterChip(selected = store == info.code, onClick = { store = info.code }, label = { Text(info.name) })
                 }
             }
             when {
-                data == null && (loading || !tried) -> item("loading") { LoadingRow("Loading deals…", Modifier.fillMaxWidth().padding(horizontal = Spacing.Screen, vertical = 32.dp)) }
+                data == null && loading -> item("loading") { LoadingRow("Loading deals…", Modifier.fillMaxWidth().padding(horizontal = Spacing.Screen, vertical = 32.dp)) }
                 data == null || (cards.isEmpty() && failedStores.isNotEmpty() && loaded.isEmpty()) -> item("failed") {
-                    EmptyState("Couldn’t load deals", "Check your connection", icon = Icons.Default.CloudOff) { FilledTonalButton(onClick = { viewModel.loadAllDeals(submitted, store) }) { Text("Try again") } }
+                    EmptyState("Couldn’t load deals", "Check your connection", icon = Icons.Default.CloudOff) { FilledTonalButton(onClick = { refresh++ }) { Text("Try again") } }
                 }
                 cards.isEmpty() -> item("empty") {
-                    if (loaded.isNotEmpty() && all.isEmpty()) EmptyState("All deals here are hidden", "Their deal types are turned off", icon = Icons.Default.LocalOffer) {
+                    if (loaded.isNotEmpty() && visible.isEmpty()) EmptyState("All deals here are hidden", "Their deal types are turned off", icon = Icons.Default.LocalOffer) {
                         FilledTonalButton(onClick = { showKinds = true }) { Text("Deal types") }
                     } else EmptyState(
-                        title = if (period == DealPeriodFilter.Season && all.isNotEmpty()) "No seasonal deals right now" else if (submitted.isNotBlank()) "No deals for “$submitted”" else "No deals found",
+                        title = if (bundlesOnly) "No matching bundles" else if (period == DealPeriodFilter.Season && all.isNotEmpty()) "No seasonal deals right now" else if (submitted.isNotBlank()) "No deals for “$submitted”" else "No deals found",
                         icon = Icons.Default.LocalOffer,
                     )
                 }
@@ -438,14 +453,14 @@ private fun AllDealsTab(viewModel: AppViewModel, stores: List<StoreInfo>) {
                     if (failedStores.isNotEmpty()) item("store-errors") {
                         Row(modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.Screen), verticalAlignment = Alignment.CenterVertically) {
                             Text("Couldn’t load deals from ${failedStores.joinToString(", ")}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.weight(1f))
-                            TextButton(onClick = { viewModel.loadAllDeals(submitted, store) }) { Text("Try again") }
+                            TextButton(onClick = { refresh++ }) { Text("Try again") }
                         }
                     }
                     if (submitted.isNotBlank()) item("count") {
                         Text("${counted(cards.size, "deal")} for “$submitted”", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = Spacing.Screen))
                     }
                     items(cards, key = { "${it.store}-${it.id}" }) { card ->
-                        DealCardView(card, stores, hidden, isAdded = ::isAdded, onAdd = { viewModel.addDeal(it) }, modifier = Modifier.padding(horizontal = Spacing.Screen))
+                        DealCardView(card, stores, hidden, isAdded = ::isAdded, onAdd = { viewModel.addDeal(it, tripStore) }, modifier = Modifier.padding(horizontal = Spacing.Screen))
                     }
                 }
             }

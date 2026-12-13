@@ -3,7 +3,6 @@ package nl.baskt.ui.shop
 import android.view.WindowManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,10 +17,14 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CardMembership
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.LocalOffer
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PointOfSale
 import androidx.compose.material.icons.filled.QrCodeScanner
@@ -29,16 +32,19 @@ import androidx.compose.material.icons.filled.RemoveShoppingCart
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExtendedFloatingActionButton
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.LinearWavyProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.PlainTooltip
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -59,6 +65,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -66,11 +73,15 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -80,19 +91,23 @@ import nl.baskt.data.TripScan
 import nl.baskt.data.dealPricing
 import nl.baskt.data.euros
 import nl.baskt.data.freeExtra
+import nl.baskt.data.hasStoreAssignments
 import nl.baskt.data.shortDealText
 import nl.baskt.ui.AppViewModel
 import nl.baskt.ui.common.ConfirmDialog
 import nl.baskt.ui.common.EmptyState
+import nl.baskt.ui.common.IconLabel
 import nl.baskt.ui.common.ItemThumb
 import nl.baskt.ui.common.ProductSheet
 import nl.baskt.ui.common.SectionHeader
 import nl.baskt.ui.common.SheetBody
 import nl.baskt.ui.common.Spacing
+import nl.baskt.ui.common.Stepper
 import nl.baskt.ui.common.StoreBadge
 import nl.baskt.ui.common.Tag
 import nl.baskt.ui.common.rememberTranslation
 import nl.baskt.ui.common.storeName
+import nl.baskt.ui.deals.AllDealsTab
 
 /**
  * In-store mode: big checkboxes, items grouped by aisle (product category), screen stays on. Checking an item off
@@ -120,7 +135,7 @@ fun ShopModeScreen(viewModel: AppViewModel, store: String, onBack: () -> Unit) {
     }
     // When the order step assigned stores, shop only those items; otherwise everything matched here. Checking an
     // item off assigns it to this store, so bought items never count as "the order step ran".
-    val assigned = items.any { !it.isGroup && !it.isBought && it.assignedStore != null }
+    val assigned = items.hasStoreAssignments()
     val candidates = items.filter { !it.isGroup && !it.isSkipped && (it.isBought || !assigned || it.assignedStore == store) }
     // Items without a product here stay on the trip as well (in their own section at the end), so they can still be
     // looked for on the shelf and checked off.
@@ -338,9 +353,10 @@ fun ShopModeScreen(viewModel: AppViewModel, store: String, onBack: () -> Unit) {
         Column(modifier = Modifier.fillMaxSize().padding(padding)) {
             val done = shopping.size - remaining.size
             LinearWavyProgressIndicator(progress = { if (shopping.isEmpty()) 0f else done.toFloat() / shopping.size }, modifier = Modifier.fillMaxWidth().padding(horizontal = Spacing.Screen, vertical = 8.dp))
+            TripActions(viewModel, store)
             if (!showSkipped && shopping.isEmpty() && scansHere.isEmpty()) EmptyState(
                 title = "Nothing to buy here",
-                body = "Scan anything you pick up to add it.",
+                body = "Add an item, browse deals or scan what you pick up.",
                 icon = Icons.Default.ShoppingCart,
                 modifier = Modifier.weight(1f).fillMaxSize(),
             )
@@ -481,6 +497,55 @@ fun ShopModeScreen(viewModel: AppViewModel, store: String, onBack: () -> Unit) {
 @Composable
 private fun Tip(text: String, content: @Composable () -> Unit) {
     TooltipBox(positionProvider = TooltipDefaults.rememberTooltipPositionProvider(TooltipAnchorPosition.Below), tooltip = { PlainTooltip { Text(text) } }, state = rememberTooltipState(), content = content)
+}
+
+@Composable
+private fun TripActions(viewModel: AppViewModel, store: String) {
+    var adding by rememberSaveable { mutableStateOf(false) }
+    var deals by rememberSaveable { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth().padding(horizontal = Spacing.Screen), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilledTonalButton(onClick = { adding = true }, modifier = Modifier.weight(1f)) { IconLabel(Icons.Default.Add, "Add item") }
+        FilledTonalButton(onClick = { deals = true }, modifier = Modifier.weight(1f)) { IconLabel(Icons.Default.LocalOffer, "Deals") }
+    }
+    if (adding) {
+        var name by rememberSaveable { mutableStateOf("") }
+        var quantity by rememberSaveable { mutableIntStateOf(1) }
+        val focus = remember { FocusRequester() }
+        fun submit() {
+            if (name.isBlank()) return
+            viewModel.addTripItem(store, name.trim(), quantity)
+            adding = false
+        }
+        ModalBottomSheet(onDismissRequest = { adding = false }) {
+            SheetBody(title = "Add to shopping list", actions = {
+                TextButton(onClick = { adding = false }) { Text("Cancel") }
+                Button(onClick = ::submit, enabled = name.isNotBlank()) { Text("Add") }
+            }) {
+                OutlinedTextField(
+                    value = name, onValueChange = { name = it }, singleLine = true,
+                    modifier = Modifier.fillMaxWidth().focusRequester(focus), label = { Text("Item") },
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submit() }),
+                )
+                LaunchedEffect(Unit) { focus.requestFocus() }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("Quantity", Modifier.weight(1f))
+                    Stepper(value = "$quantity", onMinus = { quantity-- }, onPlus = { quantity++ }, minusEnabled = quantity > 1)
+                }
+            }
+        }
+    }
+    if (deals) {
+        val stores by viewModel.basket.stores.collectAsState()
+        ModalBottomSheet(onDismissRequest = { deals = false }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+            Row(Modifier.fillMaxWidth().padding(horizontal = Spacing.Screen), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                StoreBadge(store, stores)
+                Text("Bundles & deals", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                TextButton(onClick = { deals = false }) { Text("Done") }
+            }
+            AllDealsTab(viewModel, stores, tripStore = store)
+        }
+    }
 }
 
 @Composable
